@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Effects
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -79,8 +80,19 @@ Item {
   // over the wallpaper-picked transparent foreground.
   readonly property var glassyForeground: resolveGlassyColor(glassy.foreground)
   readonly property var glassyBackground: resolveGlassyColor(glassy.background)
-  property color foreground: glassyForeground !== null ? glassyForeground : themeForeground
-  property color barForeground: glassyForeground !== null ? glassyForeground : (useTransparentForeground ? transparentForeground : themeForeground)
+  // Text/icon brightness multiplier, 0.5..1.5 (config.json's
+  // foregroundBrightness). 1 behaves exactly like no key at all.
+  readonly property real foregroundBrightness: {
+    var v = Number(glassy.foregroundBrightness)
+    return isFinite(v) && v > 0 ? Math.max(0.5, Math.min(1.5, v)) : 1
+  }
+  function brightnessAdjusted(c) {
+    return foregroundBrightness >= 1
+      ? Qt.lighter(c, foregroundBrightness)
+      : Qt.darker(c, 1 / foregroundBrightness)
+  }
+  property color foreground: brightnessAdjusted(glassyForeground !== null ? glassyForeground : themeForeground)
+  property color barForeground: brightnessAdjusted(glassyForeground !== null ? glassyForeground : (useTransparentForeground ? transparentForeground : themeForeground))
   property bool foregroundAnimationEnabled: true
   property color background: glassyBackground !== null ? glassyBackground : Commons.Color.bar.background
   property color urgent: Commons.Color.bar.active
@@ -95,6 +107,7 @@ Item {
     padding: 8,
     radius: "pill",
     opacity: 0,
+    foregroundBrightness: 1,
     blur: false,
     split: false,
     border: { width: 1, opacity: 0.3 },
@@ -2082,6 +2095,16 @@ Item {
     property string region: ""
     readonly property string moduleName: root.entryId(entry)
     readonly property var moduleSettings: root.entrySettings(entry)
+    // Per-widget text/icon color, stored inline as {"color": "#rrggbb"} on the
+    // layout entry. The live widget's settings are pushed on inline shell.json
+    // writes, so this follows a color change without rebuilding the bar.
+    readonly property var liveSettings: activeItem && "settings" in activeItem ? activeItem.settings : moduleSettings
+    readonly property string tintColor: {
+      if (!liveSettings || liveSettings.color === undefined || liveSettings.color === null) return ""
+      var c = String(liveSettings.color)
+      if (!/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(c)) return ""
+      return root.colorHex(root.brightnessAdjusted(Qt.color(c)))
+    }
     readonly property string customType: root.customModuleType(entry)
     readonly property var registryMetadata: root.barWidgetRegistry.metadataFor(root.canonicalWidgetId(moduleName))
     readonly property bool firstParty: registryMetadata && registryMetadata.firstParty === true
@@ -2140,9 +2163,23 @@ Item {
       opacity: root.transparent ? 0.22 : 0.32
     }
 
-    Loader {
-      id: componentLoader
-      active: !slot.qmlCustom && !slot.registered
+    Item {
+      id: moduleContent
+      anchors.fill: parent
+      // Exact per-widget color: replace the glyph RGB with the tint and keep
+      // the source alpha. Luminance colorization (MultiEffect) multiplied by
+      // the source color, so #ffffff could never be fully white.
+      layer.enabled: slot.tintColor !== ""
+      layer.effect: ShaderEffect {
+        property color tintColor: slot.tintColor
+        property variant source
+        vertexShader: Qt.resolvedUrl("shaders/tint.vert.qsb")
+        fragmentShader: Qt.resolvedUrl("shaders/tint.frag.qsb")
+      }
+
+      Loader {
+        id: componentLoader
+        active: !slot.qmlCustom && !slot.registered
       sourceComponent: slot.commandCustom ? customCommandModuleComponent : emptyModuleComponent
       anchors.fill: parent
       opacity: slot.dragSource ? 0.22 : 1.0
@@ -2152,9 +2189,9 @@ Item {
       }
     }
 
-    Loader {
-      id: registryLoader
-      active: slot.registered
+      Loader {
+        id: registryLoader
+        active: slot.registered
       sourceComponent: slot.registered ? slot.registryComponent : null
       anchors.fill: parent
       opacity: slot.dragSource ? 0.22 : 1.0
@@ -2164,9 +2201,9 @@ Item {
       }
     }
 
-    Loader {
-      id: qmlLoader
-      active: slot.qmlCustom
+      Loader {
+        id: qmlLoader
+        active: slot.qmlCustom
       source: slot.qmlCustom ? root.customModuleSource(slot.entry) : ""
       anchors.fill: parent
       opacity: slot.dragSource ? 0.22 : 1.0
@@ -2174,6 +2211,8 @@ Item {
         slot.injectProps()
         Qt.callLater(slot.injectProps)
       }
+    }
+
     }
 
     Rectangle {
