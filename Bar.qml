@@ -325,8 +325,8 @@ Item {
     api.barSize = Qt.binding(function() { return root.barSize })
     api.transparent = Qt.binding(function() { return root.transparent })
     api.foregroundAnimationEnabled = Qt.binding(function() { return root.foregroundAnimationEnabled })
-    api.centerSectionRevealHeld = Qt.binding(function() { return root.centerSectionRevealHeld })
-    api._centerHoverRevealSuppressed = Qt.binding(function() { return root.centerHoverRevealSuppressed })
+    if ("centerSectionRevealHeld" in api) api.centerSectionRevealHeld = Qt.binding(function() { return root.centerSectionRevealHeld })
+    if ("_centerHoverRevealSuppressed" in api) api._centerHoverRevealSuppressed = Qt.binding(function() { return root.centerHoverRevealSuppressed })
     root.syncPluginBarApiObjects(api)
   }
 
@@ -1447,12 +1447,34 @@ Item {
     // reveal has to rebuild them — new surface, re-shaped glyphs, re-uploaded
     // textures — which measures ~150ms against ~20ms to tear down. Parking
     // keeps the surface alive, so showing is only a margin change.
-    visible: !remapGuard.remapping
+    // Screen-origin remap guard, self-contained: shells before 4.6 shipped
+    // qs.Ui/ScreenMoveRemap for this; 4.6 RC removed it. Hyprland keeps a
+    // mapped layer surface at its old global position when its monitor moves,
+    // so pulse `visible` to force a remap at the new origin. Same contract as
+    // the old component: settle, hide for a frame, remap.
+    property bool _remapping: false
+    visible: !_remapping
     exclusionMode: root.barHidden ? ExclusionMode.Ignore : ExclusionMode.Auto
 
-    ScreenMoveRemap {
-      id: remapGuard
-      window: barWindow
+    Connections {
+      target: barWindow.screen
+      function onXChanged() { remapSettle.restart() }
+      function onYChanged() { remapSettle.restart() }
+    }
+
+    Timer {
+      id: remapSettle
+      interval: 120
+      onTriggered: {
+        barWindow._remapping = true
+        remapRelease.restart()
+      }
+    }
+
+    Timer {
+      id: remapRelease
+      interval: 16
+      onTriggered: barWindow._remapping = false
     }
 
     margins {
